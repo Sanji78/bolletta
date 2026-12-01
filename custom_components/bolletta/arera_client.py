@@ -49,22 +49,20 @@ class AreraClient:
         Returns a dict with up to two keys: { "mp": {...}, "mpp": {...} }
         """
         current_date = datetime.now().date()
-        current_year = current_date.year
-        current_month = current_date.month - 1
-        if current_month == 0:
-            current_month = 12
-            current_year = current_year - 1
-            
-        # Calcolo mese precedente e anno corrispondente
-        if current_month == 1:
-            prev_month = 12
-            prev_year = current_year - 1
-        else:
-            prev_month = current_month - 1
-            prev_year = current_year
+
+        # Mesi candidati, dal mese-1 all'indietro: ARERA pubblica il foglio di un mese
+        # con qualche settimana di ritardo (es. il 1 dicembre il file arriva solo a
+        # ottobre), quindi se il mese-1 manca si usa il mese più recente disponibile.
+        candidates = []
+        y, m = current_date.year, current_date.month
+        for _ in range(6):
+            m -= 1
+            if m == 0:
+                m, y = 12, y - 1
+            candidates.append((y, m))
 
         # Target months e anni da parsare
-        target_months = {(prev_year, prev_month), (current_year, current_month)}
+        target_months = set(candidates)
 
         _LOGGER.info("ARERA: scarico il file excel, ricerco i mesi: %s", target_months)
 
@@ -85,17 +83,27 @@ class AreraClient:
                 self._parse_excel_data, content, target_months, house_type
             )
 
-        # Costruisco il risultato con le chiavi 'mp' (mese-1) e 'mpp' (mese-2)
-        mp_key = f"{current_year}_{current_month:02d}"
-        mpp_key = f"{prev_year}_{prev_month:02d}"
+        # Costruisco il risultato con le chiavi 'mp' (mese-1) e 'mpp' (mese-2):
+        # i due mesi più recenti presenti nel file, partendo dal mese-1.
+        found = [
+            f"{y}_{m:02d}" for y, m in candidates if self._cached_data.get(f"{y}_{m:02d}")
+        ]
+        mp_key = found[0] if found else None
+        mpp_key = found[1] if len(found) > 1 else None
 
-        mp = self._cached_data.get(mp_key, {})
-        mpp = self._cached_data.get(mpp_key, {})
+        mp = self._cached_data.get(mp_key, {}) if mp_key else {}
+        mpp = self._cached_data.get(mpp_key, {}) if mpp_key else {}
 
+        expected = f"{candidates[0][0]}_{candidates[0][1]:02d}"
+        if mp_key and mp_key != expected:
+            _LOGGER.warning(
+                "Dati ARERA per %s non ancora pubblicati, uso %s (mp) e %s (mpp).",
+                expected, mp_key, mpp_key,
+            )
         if not mp:
-            _LOGGER.warning("Dati per 'mp' (%s) non trovati nel file ARERA.", mp_key)
+            _LOGGER.warning("Dati per 'mp' non trovati nel file ARERA (mesi cercati: %s).", candidates)
         if not mpp:
-            _LOGGER.warning("Dati per 'mpp' (%s) non trovati nel file ARERA.", mpp_key)
+            _LOGGER.warning("Dati per 'mpp' non trovati nel file ARERA (mesi cercati: %s).", candidates)
 
         # Ritorno finale con esattamente le chiavi richieste
         return {"mp": mp, "mpp": mpp}
